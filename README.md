@@ -1,5 +1,9 @@
 # Enterprise Data Workflow & Integration Platform
 
+[![CI](https://github.com/daodaojiang622/enterprise-data-workflow-and-integration-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/daodaojiang622/enterprise-data-workflow-and-integration-platform/actions/workflows/ci.yml)
+[![Frontend coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/daodaojiang622/enterprise-data-workflow-and-integration-platform/badges/frontend-coverage.json)](https://github.com/daodaojiang622/enterprise-data-workflow-and-integration-platform/actions/workflows/ci.yml)
+[![Backend coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/daodaojiang622/enterprise-data-workflow-and-integration-platform/badges/backend-coverage.json)](https://github.com/daodaojiang622/enterprise-data-workflow-and-integration-platform/actions/workflows/ci.yml)
+
 Originally built as a full-stack event management tool for a healthcare non-profit (BC Cancer); anonymized and refactored into a domain-agnostic, configurable platform for general-purpose data workflow and event coordination.
 
 The platform lets a team plan events, build recipient lists from a contact dataset, and track the tasks and approvals needed to get each event out the door.

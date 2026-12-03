@@ -6,3 +6,4 @@ coverage/
 .env.local
 /dist/
 *.tsbuildinfo
+.claude/

@@ -77,3 +77,49 @@ jobs:
           name: backend-coverage
           path: server/coverage/
           if-no-files-found: ignore
+
+  # Publishes coverage numbers as shields.io endpoint JSON on the `badges` branch,
+  # which the README badges read. Runs only for pushes to main, after both test jobs pass.
+  coverage-badges:
+    name: Update coverage badges
+    needs: [frontend, backend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-coverage
+          path: frontend-coverage
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: backend-coverage
+          path: backend-coverage
+
+      - name: Write badge JSON
+        run: |
+          mkdir badges
+          badge() {
+            node -e '
+              const [file, label, out] = process.argv.slice(1);
+              const pct = require(require("path").resolve(file)).total.lines.pct;
+              const color = pct >= 90 ? "brightgreen" : pct >= 85 ? "green" : pct >= 70 ? "yellow" : "red";
+              require("fs").writeFileSync(out, JSON.stringify({ schemaVersion: 1, label, message: pct + "%", color }));
+            ' "$1" "$2" "$3"
+          }
+          badge frontend-coverage/coverage-summary.json "frontend coverage" badges/frontend-coverage.json
+          badge backend-coverage/coverage-summary.json "backend coverage" badges/backend-coverage.json
+          cat badges/*.json
+
+      # Force-pushes a single commit so the branch never grows history
+      - name: Push to badges branch
+        working-directory: badges
+        run: |
+          git init -q -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -qm "Update coverage badges for ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" badges
