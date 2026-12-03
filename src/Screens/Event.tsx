@@ -1,134 +1,112 @@
-import React, {useState, useEffect, useMemo, useCallback} from 'react';
-import {
-    Box,
-    Button,
-    Divider,
-    FormControl,
-    Grid,
-    InputLabel,
-    List, MenuItem,
-    Paper,
-    Select,
-    TextField,
-    Typography
-} from '@mui/material';
+import React, { useEffect, useState } from 'react';
+import { Alert, Box, Button, Divider, Grid2, List, Paper, Typography } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
-import { useStore, IEvent } from '../store';
+import { useStore } from '../store';
 import { colors } from '../Utils/Style';
-import ListDetailsField from "../Components/ListDetailsField";
-import {httpRequest} from "../http.ts";
-import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
-import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
-import dayjs, {Dayjs} from "dayjs";
-import {DatePicker} from "@mui/x-date-pickers";
+import { errorMessage } from '../Utils/options';
+import ListDetailsField from '../Components/ListDetailsField';
+import EventForm from '../Components/EventForm';
+import type { Event as EventModel, EventInput } from '../Types/types';
 
+interface EventProps {
+    /** Event to show when the screen opens (e.g. from Home's "Details"). */
+    selectedEventId?: string | null;
+    navigateToListGenerator: (eventId: string) => void;
+}
 
-const Event: React.FC = ({navigateToListGenerator}) => {
-    const { events, reloadEvents, createEvent, updateEvent, deleteEvent } = useStore();
-    const [selectedEvent, setSelectedEvent] = useState<IEvent | null>(null);
-    const [editableEvent, setEditableEvent] = useState<Partial<IEvent> | null>(null);
-    const [isEditing, setIsEditing] = useState(false);
+type Mode = { kind: 'view' } | { kind: 'create' } | { kind: 'edit'; event: EventModel };
+
+const Event: React.FC<EventProps> = ({ selectedEventId = null, navigateToListGenerator }) => {
+    const { events, eventsError, reloadEvents, createEvent, updateEvent, deleteEvent, generateList } = useStore();
+    const [selectedId, setSelectedId] = useState<string | null>(selectedEventId);
+    const [mode, setMode] = useState<Mode>({ kind: 'view' });
+    const [actionError, setActionError] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
 
     useEffect(() => {
-        reloadEvents().then(() => {
-            const eventId = localStorage.getItem('eventId');
-            if (eventId) {
-                const event = events.find((e) => e.id === eventId);
-                if (event) {
-                    setSelectedEvent(event);
-                }
-            }
-        })
-    }, []);
-
-    const handleSelectEvent = (event: IEvent) => {
-        setSelectedEvent(event);
-        setIsEditing(false);
-    };
-
-    const handleCreate = () => {
-        setEditableEvent({
-            title: '',
-            date: '',
-            owner: '',
-            typeOfCancer: '',
-            description: '',
-            region: '',
-            particularTopic: '',
-        });
-        setIsEditing(true);
-    };
-
-    const handleEdit = () => {
-        if (selectedEvent) {
-            setEditableEvent({ ...selectedEvent });
-            setIsEditing(true);
-        }
-    };
-
-    const handleSave = async () => {
-        if (!editableEvent) return;
-        if (editableEvent.id) {
-            await updateEvent(editableEvent as IEvent);
-            setSelectedEvent({
-                ...selectedEvent!,
-                ...editableEvent,
-            })
-        } else {
-            await createEvent(editableEvent as Omit<IEvent, 'id' | 'hasGeneratedList' | 'listId'>);
-        }
         reloadEvents();
-        setIsEditing(false);
-        setEditableEvent(null);
+    }, [reloadEvents]);
+
+    const selectedEvent = events.find(e => e.id === selectedId) ?? null;
+
+    const handleSelect = (event: EventModel) => {
+        setSelectedId(event.id);
+        setMode({ kind: 'view' });
+        setActionError(null);
     };
 
-    const handleDelete = async () => {
-        if (selectedEvent) {
+    const handleSubmit = async (input: EventInput) => {
+        if (mode.kind === 'edit') {
+            await updateEvent({ ...mode.event, ...input });
+            setSelectedId(mode.event.id);
+        } else {
+            setSelectedId(await createEvent(input));
+        }
+        setMode({ kind: 'view' });
+    };
+
+    const run = async (action: () => Promise<void>, failure: string) => {
+        setBusy(true);
+        setActionError(null);
+        try {
+            await action();
+        } catch (error) {
+            setActionError(`${failure}: ${errorMessage(error)}`);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleDelete = () => {
+        if (!selectedEvent) return;
+        if (!window.confirm(`Delete "${selectedEvent.title}" and its tasks?`)) return;
+        run(async () => {
             await deleteEvent(selectedEvent.id);
-            reloadEvents();
-            setSelectedEvent(null);
-        }
+            setSelectedId(null);
+        }, 'Could not delete the event');
     };
 
-    const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const { name, value } = e.target;
-        setEditableEvent((prev) => ({ ...prev, [name]: value }));
-    };
-
-    const handleClickGenerateList = useCallback(async () => {
-        if (selectedEvent && !selectedEvent.hasGeneratedList) {
-            await httpRequest.post(`/lists/generate/${selectedEvent.id}`);
-            reloadEvents();
-            setSelectedEvent({
-                ...selectedEvent,
-                hasGeneratedList: true,
-            })
-        }
-        if (selectedEvent && selectedEvent.hasGeneratedList) {
-            localStorage.setItem('event', JSON.stringify(selectedEvent));
+    const handleListButton = () => {
+        if (!selectedEvent) return;
+        if (selectedEvent.hasGeneratedList) {
             navigateToListGenerator(selectedEvent.id);
+            return;
         }
-    }, [selectedEvent]);
+        run(async () => {
+            await generateList(selectedEvent.id);
+            navigateToListGenerator(selectedEvent.id);
+        }, 'Could not generate the list');
+    };
+
+    const heading = mode.kind === 'create' ? 'Create Event' : mode.kind === 'edit' ? 'Edit Event' : 'Event Details';
 
     return (
-        <LocalizationProvider dateAdapter={AdapterDayjs}>
-        <Box width={'70vw'} margin={'auto'}>
-
-            <Grid container spacing={2}>
+        <Box width="70vw" margin="auto">
+            {eventsError && <Alert severity="error" sx={{ mb: 2 }}>{eventsError}</Alert>}
+            <Grid2 container spacing={2}>
                 {/* Left Panel: Events List */}
-                <Grid item xs={2}>
+                <Grid2 size={3}>
                     <Typography variant="h4" gutterBottom>Events</Typography>
                     <Paper sx={{ height: '435px', overflow: 'auto', width: '100%' }}>
-                        <List>
-                            {events.map((event) => (
+                        <List aria-label="Events">
+                            {events.length === 0 && (
+                                <Typography color="textSecondary" sx={{ p: 2 }}>No events yet</Typography>
+                            )}
+                            {events.map(event => (
                                 <Box
                                     key={event.id}
+                                    component="li"
+                                    role="button"
+                                    tabIndex={0}
+                                    aria-current={selectedId === event.id}
                                     sx={{
                                         p: 2,
+                                        listStyle: 'none',
                                         cursor: 'pointer',
-                                        backgroundColor: selectedEvent?.id === event.id ? colors.primary : 'transparent',
+                                        backgroundColor: selectedId === event.id ? colors.primary : 'transparent',
                                     }}
-                                    onClick={() => handleSelectEvent(event)}
+                                    onClick={() => handleSelect(event)}
+                                    onKeyDown={e => { if (e.key === 'Enter') handleSelect(event); }}
                                 >
                                     <Typography>{event.title}</Typography>
                                 </Box>
@@ -139,119 +117,38 @@ const Event: React.FC = ({navigateToListGenerator}) => {
                         variant="contained"
                         fullWidth
                         sx={{ mt: 5, backgroundColor: colors.primary }}
-                        onClick={handleCreate}
+                        onClick={() => { setMode({ kind: 'create' }); setActionError(null); }}
                     >
                         Create
                     </Button>
-                </Grid>
+                </Grid2>
 
                 {/* Right Panel: Event Details or Form */}
-                <Grid item xs={10}>
+                <Grid2 size={9}>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 2 }}>
-                        <Typography variant="h4">
-                            {isEditing ? (editableEvent?.id ? 'Edit Event' : 'Create Event') : 'Event Details'}
-                        </Typography>
-                        {selectedEvent && !isEditing && (
+                        <Typography variant="h4">{heading}</Typography>
+                        {selectedEvent && mode.kind === 'view' && (
                             <Button
                                 variant="contained"
                                 color="error"
                                 onClick={handleDelete}
+                                disabled={busy}
+                                aria-label="Delete event"
                                 sx={{ ml: 2 }}
                             >
                                 <DeleteIcon />
                             </Button>
                         )}
                     </Box>
-                    <Paper sx={{ p: 2, height: '400px', overflow: 'auto' }}>
-                        {isEditing ? (
-                            <Box>
-                                <TextField
-                                    label="Event Name:*"
-                                    name="title"
-                                    value={editableEvent?.title || ''}
-                                    onChange={handleInputChange}
-                                    fullWidth
-                                    margin="normal"
-                                />
-                                <DatePicker
-                                    label="Date: DD/MM/YYYY *"
-                                    name="date"
-                                    value={editableEvent?.date ? dayjs(editableEvent.date) : null}
-                                    onChange={(e: any) => {
-                                        setEditableEvent(prev => {
-                                            return {
-                                                ...prev,
-                                                date: e.format('YYYY-MM-DD')
-                                            }
-                                        })
-                                    } }
-                                    sx={{
-                                        width: '100%'
-                                    }}
-                                    margin="normal"
-                                />
-                                <TextField
-                                    label="Owner*"
-                                    name="owner"
-                                    value={editableEvent?.owner || ''}
-                                    onChange={handleInputChange}
-                                    fullWidth
-                                    margin="normal"
-                                />
-                                <FormControl fullWidth margin="normal">
-                                    <InputLabel>Type of Cancer*</InputLabel>
-                                    <Select
-                                        name="typeOfCancer"
-                                        value={editableEvent?.typeOfCancer || ''}
-                                        onChange={handleInputChange}
-                                    >
-                                        {[
-                                            "Lung Cancer", "Breast Cancer", "Prostate Cancer", "Colorectal Cancer", "Skin Cancer",
-                                            "Pancreatic Cancer", "Ovarian Cancer", "Leukemia", "Stomach Cancer", "Brain Cancer"
-                                        ].map((cancerType) => (
-                                            <MenuItem key={cancerType} value={cancerType}>
-                                                {cancerType}
-                                            </MenuItem>
-                                        ))}
-                                    </Select>
-                                </FormControl>
-                                <TextField
-                                    label="Description*"
-                                    name="description"
-                                    value={editableEvent?.description || ''}
-                                    onChange={handleInputChange}
-                                    fullWidth
-                                    margin="normal"
-                                />
-                                <FormControl fullWidth margin="normal">
-                                    <InputLabel>Region*</InputLabel>
-                                    <Select
-                                        name="region"
-                                        value={editableEvent?.region || ''}
-                                        onChange={handleInputChange}
-                                    >
-                                        {[
-                                            "Vancouver", "Victoria", "Surrey", "Burnaby", "Richmond", "Kelowna", "Kamloops", "Nanaimo", "Prince George",
-                                            "Abbotsford", "Coquitlam", "Langley", "Saanich", "Delta", "Maple Ridge", "New Westminster", "Port Coquitlam",
-                                            "North Vancouver", "West Vancouver", "Chilliwack", "Vernon", "Courtenay", "Penticton", "Campbell River",
-                                            "Fort St. John", "Cranbrook", "Terrace", "Dawson Creek", "Port Moody", "White Rock", "Quesnel", "Squamish",
-                                            "Salmon Arm", "Parksville", "Powell River", "Williams Lake", "Trail", "Castlegar", "Kitimat", "Revelstoke"
-                                        ].map((region) => (
-                                            <MenuItem key={region} value={region}>
-                                                {region}
-                                            </MenuItem>
-                                        ))}
-                                    </Select>
-                                </FormControl>
-                                <TextField
-                                    label="Particular Topic"
-                                    name="particularTopic"
-                                    value={editableEvent?.particularTopic || ''}
-                                    onChange={handleInputChange}
-                                    fullWidth
-                                    margin="normal"
-                                />
-                            </Box>
+                    {actionError && <Alert severity="error" sx={{ mb: 2 }}>{actionError}</Alert>}
+                    <Paper sx={{ p: 2, minHeight: '400px', overflow: 'auto' }}>
+                        {mode.kind !== 'view' ? (
+                            <EventForm
+                                key={mode.kind === 'edit' ? mode.event.id : 'new'}
+                                initialEvent={mode.kind === 'edit' ? mode.event : undefined}
+                                onSubmit={handleSubmit}
+                                onCancel={() => setMode({ kind: 'view' })}
+                            />
                         ) : selectedEvent ? (
                             <Box>
                                 <Box sx={{ backgroundColor: colors.secondaryBackground, padding: 1, mb: 1, borderRadius: 2 }}>
@@ -266,9 +163,9 @@ const Event: React.FC = ({navigateToListGenerator}) => {
                                 </Box>
                                 <ListDetailsField label="Title" value={selectedEvent.title} />
                                 <Divider sx={{ mb: 1 }} />
-                                <ListDetailsField label="Date" value={selectedEvent.date} />
+                                <ListDetailsField label="Date" value={selectedEvent.date || ''} />
                                 <Divider sx={{ mb: 1 }} />
-                                <ListDetailsField label="Owner" value={selectedEvent.owner} />
+                                <ListDetailsField label="Owner" value={selectedEvent.owner || ''} />
                                 <Divider sx={{ mb: 1 }} />
                                 <ListDetailsField label="Type of Cancer" value={selectedEvent.typeOfCancer || ''} />
                                 <Divider sx={{ mb: 1 }} />
@@ -284,25 +181,23 @@ const Event: React.FC = ({navigateToListGenerator}) => {
                             </Typography>
                         )}
                     </Paper>
-                    <Box sx={{ mt: 2 }}>
-                        {isEditing ? (
-                            <>
-                                <Button variant="contained" onClick={handleSave} sx={{ mr: 2 }}>Save</Button>
-                                <Button variant="contained" onClick={() => setIsEditing(false)}>Cancel</Button>
-                            </>
-                        ) : selectedEvent && (
-                            <>
-                                <Button variant="contained" onClick={handleEdit} sx={{ mr: 2 }}>Edit</Button>
-                                <Button variant="contained" onClick={handleClickGenerateList}>
-                                    {selectedEvent.hasGeneratedList ? 'View List' : 'Generate List'}
-                                </Button>
-                            </>
-                        )}
-                    </Box>
-                </Grid>
-            </Grid>
+                    {mode.kind === 'view' && selectedEvent && (
+                        <Box sx={{ mt: 2 }}>
+                            <Button
+                                variant="contained"
+                                onClick={() => { setMode({ kind: 'edit', event: selectedEvent }); setActionError(null); }}
+                                sx={{ mr: 2 }}
+                            >
+                                Edit
+                            </Button>
+                            <Button variant="contained" onClick={handleListButton} disabled={busy}>
+                                {selectedEvent.hasGeneratedList ? 'View List' : 'Generate List'}
+                            </Button>
+                        </Box>
+                    )}
+                </Grid2>
+            </Grid2>
         </Box>
-        </LocalizationProvider>
     );
 };
 

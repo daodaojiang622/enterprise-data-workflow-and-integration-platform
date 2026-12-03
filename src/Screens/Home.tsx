@@ -1,8 +1,8 @@
 import React, {useEffect} from 'react';
-import { Box, Typography, Paper, Button, Grid2, Checkbox } from '@mui/material';
+import { Alert, Box, Typography, Paper, Button } from '@mui/material';
 import ListAltIcon from '@mui/icons-material/ListAlt';
-import {  tasks } from '../Data';
-import {useStore} from "../store.ts";
+import dayjs from 'dayjs';
+import {useStore} from "../store";
 
 export interface HomeProps {
     navigateToLogin: () => void;
@@ -11,32 +11,28 @@ export interface HomeProps {
 }
 
 
-const Home: React.FC<HomeProps> = ({ navigateToLogin, navigateToTask, navigateToEvent }) => {
-    const { events, reloadEvents, createEvent, updateEvent, deleteEvent } = useStore();
+const Home: React.FC<HomeProps> = ({ navigateToTask, navigateToEvent }) => {
+    const { events, tasks, eventsError, tasksError, reloadEvents, reloadTasks } = useStore();
 
     useEffect(() => {
         reloadEvents();
-    }, []);
+        reloadTasks();
+    }, [reloadEvents, reloadTasks]);
 
-    // Filter tasks to exclude those with due dates in the past
-    const filteredTasks = tasks.filter(task => {
-        const taskDueDate = new Date(task.dueDate);
-        const currentDate = new Date();
-        return taskDueDate >= currentDate && !task.isCompleted;
-    });
+    const today = dayjs().format('YYYY-MM-DD');
+    const eventTitle = (eventId: string) => events.find(e => e.id === eventId)?.title ?? eventId;
 
-    // Filter events to exclude those with due dates in the past
-    const filteredEvents = events.filter(event => {
-        if (!event.date) {
-            return true;
-        }
-        const eventDate = new Date(event.date);
-        const currentDate = new Date();
-        return eventDate >= currentDate;
-    });
+    // Open tasks that are not overdue (tasks without a due date are kept)
+    const filteredTasks = tasks.filter(task => !task.isCompleted && (!task.dueDate || task.dueDate >= today));
+
+    // Events from today on (events without a date are kept)
+    const filteredEvents = events.filter(event => !event.date || event.date >= today);
 
     return (
         <Box p={2} mt={2} ml={5} mr={15}>
+            {[eventsError, tasksError].filter(Boolean).map(message => (
+                <Alert key={message} severity="error" sx={{ mb: 2 }}>{message}</Alert>
+            ))}
             {/* Upcoming events section */}
             <Typography variant="h4" sx={{ textAlign: 'left', marginBottom: 2, marginLeft: 2  }}>Upcoming Events</Typography>
             <Paper sx={{ p: 2, height: '150px', overflow: 'auto' }}>
@@ -52,7 +48,8 @@ const Home: React.FC<HomeProps> = ({ navigateToLogin, navigateToTask, navigateTo
                         {/* Title and Checkbox */}
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '50%' }}>
                             <Typography>{event.title}</Typography>
-                            <ListAltIcon 
+                            <ListAltIcon
+                                titleAccess={event.hasGeneratedList ? 'List generated' : 'List not generated'}
                                 fontSize="small" 
                                 sx={{ color: event.hasGeneratedList ? 'green' : 'darkgray' }} 
                             /> 
@@ -68,10 +65,8 @@ const Home: React.FC<HomeProps> = ({ navigateToLogin, navigateToTask, navigateTo
                             <Button
                                 variant="contained"
                                 disableRipple
-                                onClick={() => {
-                                    localStorage.setItem('eventId', event.id);
-                                    navigateToEvent(event.id)
-                                }}
+                                aria-label={`Details for ${event.title}`}
+                                onClick={() => navigateToEvent(event.id)}
                                 sx={{
                                     backgroundColor: '#36a0c8',
                                     ':hover': {
@@ -103,7 +98,7 @@ const Home: React.FC<HomeProps> = ({ navigateToLogin, navigateToTask, navigateTo
                     >
                         {/* Task Name */}
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '50%' }}>
-                            <Typography>{task.event}: {task.name}</Typography>
+                            <Typography>{eventTitle(task.event)}: {task.name}</Typography>
                         </Box>
 
                         {/* Date */}
@@ -116,6 +111,7 @@ const Home: React.FC<HomeProps> = ({ navigateToLogin, navigateToTask, navigateTo
                             <Button
                                 variant="contained"
                                 disableRipple
+                                aria-label={`Details for ${task.name}`}
                                 onClick={() => navigateToTask(task.id)}
                                 sx={{
                                     backgroundColor: '#36a0c8',

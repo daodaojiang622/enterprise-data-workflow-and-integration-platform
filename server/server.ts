@@ -1,172 +1,202 @@
 import express from 'express';
 import bodyParser from 'body-parser';
 import cors from 'cors';
-import SQLiteContainer from './sqlite';
-import { Task, Event, Donor, List } from './types';
+import { pathToFileURL } from 'url';
+import SQLiteContainer from './sqlite.js';
+import { Task, Event } from './types.js';
 
-const app = express();
-const port = 3500;
+const isNonEmptyString = (value: unknown): value is string =>
+    typeof value === 'string' && value.trim() !== '';
 
-const SQLContainer = new SQLiteContainer('production');
-const taskContainer = SQLContainer;
-const eventContainer = SQLContainer;
+/**
+ * Builds the Express app. Pass a container to choose the database
+ * (tests use `new SQLiteContainer(':memory:')`); defaults to server/production.db.
+ */
+export function createApp(db: SQLiteContainer = new SQLiteContainer()) {
+    const app = express();
 
-app.use(bodyParser.json());
-app.use(cors({ origin: '*' })); // make it globally available
+    app.use(bodyParser.json());
+    app.use(cors({ origin: '*' })); // make it globally available
 
-// Get all tasks
-app.get('/tasks', (req, res) => {
-    const [code, tasks] = taskContainer.getAllTasks();
-    res.status(code).json(tasks);
-});
+    // ---------- Tasks ----------
 
-// Get all tasks, including their id, name, and isCompleted status
-app.get('/tasks/names-status', (req, res) => {
-    try {
-        const [code, tasks] = taskContainer.getAllTasksNamesAndStatus();
+    // Get all tasks
+    app.get('/tasks', (req, res) => {
+        const [code, tasks] = db.getAllTasks();
         res.status(code).json(tasks);
-    } catch (error) {
-        console.error('Error fetching tasks:', (error as Error).message);
-        res.status(500).send(`An error occurred: ${(error as Error).message}`);
-    }
-});
-
-// Get a task by ID
-app.get('/tasks/:id', (req, res) => {
-    const { id } = req.params;
-    const [code, task] = taskContainer.getTask(id);
-    res.status(code).json(task);
-});
-
-// Create a new task
-app.post('/tasks', (req, res) => {
-    const { id, name, event, dueDate, description, comment, approver1, approver2, approver3, assigner, assignee, isCompleted, isApprovedByApprover1, isApprovedByApprover2, isApprovedByApprover3 } = req.body;
-    const task: Task = { id, name, event, dueDate, description, comment, approver1, approver2, approver3, assigner, assignee, isCompleted, isApprovedByApprover1, isApprovedByApprover2, isApprovedByApprover3 };
-    const [code, message] = taskContainer.addTask(task);
-    res.status(code).send(message);
-});
-
-// Update a task by ID
-app.put('/tasks/:id', (req, res) => {
-    const { id } = req.params;
-    const task: Partial<Task> = req.body;
-    const [code, message] = taskContainer.editTask(id, task);
-    res.status(code).send(message);
-});
-
-// Delete a task by ID
-app.delete('/tasks/:id', (req, res) => {
-    const { id } = req.params;
-    const [code, message] = taskContainer.deleteTask(id);
-    res.status(code).send(message);
-});
-
-
-// Get all events
-app.get('/events', (req, res) => {
-    const [code, events] = eventContainer.getAllEvents();
-    res.status(code).json(events);
-});
-
-// Get All Events with Names and IDs
-app.get('/events/names-ids', (req, res) => {
-    try {
-        const [code, events] = eventContainer.getAllEventsNamesAndIds();
-        res.status(code).json(events);
-    } catch (error) {
-        console.error('Error fetching events:', (error as Error).message);
-        res.status(500).send(`An error occurred: ${(error as Error).message}`);
-    }
-});
-
-// Get All Events with IDs, Titles and hasGeneratedList Status
-app.get('/events/titles-status', (req, res) => {
-    try {
-        const [code, events] = eventContainer.getAllEventSummaries();
-        res.status(code).json(events);
-    } catch (error) {
-        console.error('Error fetching events:', (error as Error).message);
-        res.status(500).send(`An error occurred: ${(error as Error).message}`);
-    }
-});
-
-// Get all donors for an event
-app.get('/events/:eventId/list', (req, res) => {
-    const eventId = req.params.eventId;
-    const donors = eventContainer.getDonorsForEvent(eventId);
-    res.status(200).json(donors);
-});
-
-// Get an event by ID
-app.get('/events/:id', (req, res) => {
-    const { id } = req.params;
-    const [code, event] = eventContainer.getEvent(id);
-    res.status(code).json(event);
-});
-
-// Create a new event
-app.post('/events', (req, res) => {
-    const { title, date, owner, typeOfCancer, description, region, particularTopic } = req.body;
-    const event: Omit<Event, 'id' | 'hasGeneratedList' | 'listId'> = { title, date, owner, typeOfCancer, description, region, particularTopic};
-
-    const [code, message] = eventContainer.addEvent(event);
-    res.status(code).send(message);
-});
-
-// Update an event by ID
-app.put('/events/:id', (req, res) => {
-    const { id } = req.params;
-    const event: Partial<Event> = req.body;
-    delete event.hasGeneratedList;
-    delete event.listId;
-    const [code, message] = eventContainer.editEvent(id, event);
-    res.status(code).send(message);
-});
-
-// Delete an event by ID
-app.delete('/events/:id', (req, res) => {
-    const { id } = req.params;
-    const [code, message] = eventContainer.deleteEvent(id);
-    res.status(code).send(message);
-});
-
-app.post(`/lists/generate/:eventId`, (req, res) => {
-    const { eventId } = req.params;
-    const [code, message] = eventContainer.generateList(eventId);
-    res.status(code).send(message);
-});
-
-// Create a new list of donors
-app.post('/lists', (req, res) => {
-    const donorData = req.body.donorData;
-    const listId = req.body.listId;
-
-    donorData.data.forEach((donor: any) => {
-        eventContainer.handleDonorListData(donor, listId);  // Add each donor and link to list
     });
 
-    res.status(201).json({
-        message: "List added successfully"
+    // Get all tasks, including their id, name, and isCompleted status
+    app.get('/tasks/names-status', (req, res) => {
+        const [code, tasks] = db.getAllTasksNamesAndStatus();
+        res.status(code).json(tasks);
     });
-});
 
+    // Get a task by ID
+    app.get('/tasks/:id', (req, res) => {
+        const [code, task] = db.getTask(req.params.id);
+        res.status(code).json(task);
+    });
 
-// Get all lists
-app.get('/lists', (req, res) => {
-    const [code, lists] = eventContainer.getAllLists();
-    res.status(code).json(lists);
-});
+    // Create a new task. `name` and `event` (an event id) are required.
+    app.post('/tasks', (req, res) => {
+        const task: Partial<Task> = req.body ?? {};
+        if (!isNonEmptyString(task.name) || !isNonEmptyString(task.event)) {
+            res.status(400).json({ message: 'Task name and event are required.' });
+            return;
+        }
+        if (!db.eventExists(task.event)) {
+            res.status(400).json({ message: `Event ${task.event} does not exist.` });
+            return;
+        }
+        const [code, result] = db.addTask(task);
+        if (code === 201) {
+            res.status(201).json({ id: result, message: `Task ${task.name} added.` });
+        } else {
+            res.status(code).json({ message: result });
+        }
+    });
 
+    // Update a task by ID
+    app.put('/tasks/:id', (req, res) => {
+        const task: Partial<Task> = req.body ?? {};
+        if (task.event !== undefined && !db.eventExists(task.event)) {
+            res.status(400).json({ message: `Event ${task.event} does not exist.` });
+            return;
+        }
+        const [code, message] = db.editTask(req.params.id, task);
+        res.status(code).json({ message });
+    });
 
-// Get a list by ID
-app.get('/lists/:id', (req, res) => {
-    const { id } = req.params;
-    const [code, list] = eventContainer.getList(id);
-    res.status(code).json(list);
-});
+    // Delete a task by ID
+    app.delete('/tasks/:id', (req, res) => {
+        const [code, message] = db.deleteTask(req.params.id);
+        res.status(code).json({ message });
+    });
 
+    // ---------- Events ----------
 
+    // Get all events
+    app.get('/events', (req, res) => {
+        const [code, events] = db.getAllEvents();
+        res.status(code).json(events);
+    });
 
-app.listen(port, () => {
-    console.log(`Server is running on http://localhost:${port}`);
-});
+    // Get All Events with Names and IDs
+    app.get('/events/names-ids', (req, res) => {
+        const [code, events] = db.getAllEventsNamesAndIds();
+        res.status(code).json(events);
+    });
+
+    // Get All Events with IDs, Titles and hasGeneratedList Status
+    app.get('/events/titles-status', (req, res) => {
+        const [code, events] = db.getAllEventSummaries();
+        res.status(code).json(events);
+    });
+
+    // Get the contacts in an event's generated list
+    app.get('/events/:eventId/list', (req, res) => {
+        const { eventId } = req.params;
+        if (!db.eventExists(eventId)) {
+            res.status(404).json({ message: `Event ${eventId} not found.` });
+            return;
+        }
+        res.status(200).json(db.getDonorsForEvent(eventId));
+    });
+
+    // Get an event by ID
+    app.get('/events/:id', (req, res) => {
+        const [code, event] = db.getEvent(req.params.id);
+        res.status(code).json(event);
+    });
+
+    // Create a new event. `title` is required.
+    app.post('/events', (req, res) => {
+        const { title, date, owner, typeOfCancer, description, region, particularTopic } = req.body ?? {};
+        if (!isNonEmptyString(title)) {
+            res.status(400).json({ message: 'Event title is required.' });
+            return;
+        }
+        const event: Omit<Event, 'id' | 'hasGeneratedList' | 'listId'> = { title, date, owner, typeOfCancer, description, region, particularTopic };
+        const [code, result] = db.addEvent(event);
+        if (code === 201) {
+            res.status(201).json({ id: result, message: `Event ${title} added.` });
+        } else {
+            res.status(code).json({ message: result });
+        }
+    });
+
+    // Update an event by ID. The generated list can only change through /lists/generate.
+    app.put('/events/:id', (req, res) => {
+        const event: Partial<Event> = { ...(req.body ?? {}) };
+        delete event.id;
+        delete event.hasGeneratedList;
+        delete event.listId;
+        if (event.title !== undefined && !isNonEmptyString(event.title)) {
+            res.status(400).json({ message: 'Event title cannot be empty.' });
+            return;
+        }
+        const [code, message] = db.editEvent(req.params.id, event);
+        res.status(code).json({ message });
+    });
+
+    // Delete an event by ID
+    app.delete('/events/:id', (req, res) => {
+        const [code, message] = db.deleteEvent(req.params.id);
+        res.status(code).json({ message });
+    });
+
+    // ---------- Lists ----------
+
+    // Generate an event's contact list from the donors table.
+    // Optional body: { regions?: string[], cancerTypes?: string[], limit?: number }
+    app.post('/lists/generate/:eventId', (req, res) => {
+        const [code, result] = db.generateList(req.params.eventId, req.body ?? {});
+        if (typeof result === 'string') {
+            res.status(code).json({ message: result });
+        } else {
+            res.status(code).json(result);
+        }
+    });
+
+    // Import a list of donors: { listId, donorData: { headers: string[], data: any[][] } }
+    app.post('/lists', (req, res) => {
+        const { listId, donorData } = req.body ?? {};
+        if (!isNonEmptyString(listId) || !donorData || !Array.isArray(donorData.data)
+            || !donorData.data.every((row: unknown) => Array.isArray(row))) {
+            res.status(400).json({ message: 'listId and donorData.data (an array of rows) are required.' });
+            return;
+        }
+        const headers = Array.isArray(donorData.headers) ? donorData.headers : [];
+        try {
+            const count = db.importDonorList(listId, headers, donorData.data);
+            res.status(201).json({ message: 'List added successfully', listId, count });
+        } catch (error) {
+            res.status(500).json({ message: `An error occurred: ${(error as Error).message}` });
+        }
+    });
+
+    // Get all lists
+    app.get('/lists', (req, res) => {
+        const [code, lists] = db.getAllLists();
+        res.status(code).json(lists);
+    });
+
+    // Get a list by ID
+    app.get('/lists/:id', (req, res) => {
+        const [code, list] = db.getList(req.params.id);
+        res.status(code).json(list);
+    });
+
+    return app;
+}
+
+// Start listening only when run directly (node dist/server.js), not when imported by tests.
+const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+    const port = Number(process.env.PORT) || 3500;
+    createApp().listen(port, () => {
+        console.log(`Server is running on http://localhost:${port}`);
+    });
+}

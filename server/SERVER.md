@@ -1,11 +1,9 @@
 # To run server:
 1. make sure your current directory is at ./server
-2. run `npm install`, `npm start` 
+2. run `npm install`, `npm run build`, `npm start`
 
-
-# To convert .ts into .js:
-1. run `npx tsc`
-2. modify the import line in server.js to `import SQLiteContainer from './sqlite.js';`
+# To run the tests:
+`npm test` (or `npm run test:coverage`). Tests use an in-memory database and never touch production.db.
 
 
 # To add a list of donors into database

@@ -11,5 +11,5 @@
     "jsx": "react"
   },
   "include": ["*.ts", "*.tsx"],  // Include all .ts files in the 'server' folder
-  "exclude": ["node_modules"]     // Exclude node_modules
+  "exclude": ["node_modules", "tests", "vitest.config.ts"]     // Not part of the server build
 }

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Button, Typography, Tabs, Tab, TextField } from '@mui/material';
+import { Box, Typography, Tabs, Tab } from '@mui/material';
 import UserLogin from './UserLogin';
 import Home from './Home';
 import Event from './Event';
@@ -14,10 +14,6 @@ import ListGenerator from "./ListGenerator";
  * @returns {JSX.Element} The JSX code to render the ControlPanel component.
  */
 const ControlPanel: React.FC = () => {
-    const [selectedCities, setSelectedCities] = useState<string[]>([]);
-    const [headers, setHeaders] = useState<string[]>([]);
-    const [data, setData] = useState<(string | number)[][]>([]);
-    const [limit, setLimit] = useState<number>(1);
     const [tabIndex, setTabIndex] = useState<number>(0);
     const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false); // Change to false when submitting!!!
     const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null); 
@@ -25,60 +21,12 @@ const ControlPanel: React.FC = () => {
     const [username, setUsername] = useState<string>('');
 
     /**
-     * Handles the selection and deselection of cities.
-     * 
-     * @param {string} name - The name of the city to select or deselect.
-     */
-    const handleSelectCity = (name: string) => {
-        setSelectedCities((prevSelected) =>
-            prevSelected.includes(name)
-                ? prevSelected.filter((cityName) => cityName !== name)
-                : [...prevSelected, name]
-        );
-    };
-
-    /**
-     * Fetches event data based on the selected cities and limit.
-     */
-    const handleGetEvents = () => {
-        // Construct query parameters from the selected cities and limit
-        const queryParams = selectedCities.map(city => `cities=${encodeURIComponent(city)}`).join('&');
-        const url = `https://bc-cancer-faux.onrender.com/event?${queryParams}&limit=${limit}&format=json`;
-
-        // Fetch event data from the API
-        fetch(url)
-            .then(response => response.json()) // Parse the JSON response
-            .then(data => {
-                // Update the state with the fetched headers and data
-                setHeaders(data.headers);
-                setData(data.data);
-                console.log('Fetched events:', data);
-            })
-            .catch(error => console.error('Error fetching events:', error)); // Log any errors
-    };
-
-    /**
-     * Handles the change in the limit input field.
-     * 
-     * @param {React.ChangeEvent<HTMLInputElement>} event - The change event from the input field.
-     */
-    const handleLimitChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-        let newLimit = Number(event.target.value);
-        if (newLimit < 1) {
-            newLimit = 1;
-        }
-        setLimit(Number(newLimit));
-    };
-
-    /**
      * Handles the change of the selected tab.
      * 
-     * @param {React.ChangeEvent<{}>} _event - The change event from the tab component.
+     * @param {React.SyntheticEvent} _event - The change event from the tab component.
      * @param {number} newValue - The index of the newly selected tab.
      */
-    const handleTabChange = (_event: React.ChangeEvent<{}>, newValue: number) => {
-        localStorage.removeItem('event');
-        localStorage.removeItem('eventId');
+    const handleTabChange = (_event: React.SyntheticEvent, newValue: number) => {
         setTabIndex(newValue);
     };
 
@@ -159,9 +107,6 @@ const ControlPanel: React.FC = () => {
             {isLoggedIn && tabIndex === 1 && (
                 <Box mt={4}>
                     <Event
-                        setTabIndex={(index) => {
-                            setTabIndex(index)
-                        }}
                         selectedEventId={selectedEventId}
                         navigateToListGenerator={navigateToListGenerator}/>
                 </Box>

@@ -1,11 +1,7 @@
-import { ListItem, ListItemText } from '@mui/material';
+import { ListItemButton, ListItemText } from '@mui/material';
 import TaskAltIcon from '@mui/icons-material/TaskAlt';
 import { listItemStyle } from '../Utils/Style';
-
-interface Task {
-    name: string;
-    isCompleted: boolean;
-}
+import type { Task } from '../Types/types';
 
 interface TaskListItemProps {
     task: Task;
@@ -14,8 +10,7 @@ interface TaskListItemProps {
 }
 
 const TaskListItem: React.FC<TaskListItemProps> = ({ task, isSelected, onSelect }) => (
-    <ListItem
-        button
+    <ListItemButton
         selected={isSelected}
         onClick={() => onSelect(task)}
         sx={listItemStyle}
@@ -29,13 +24,14 @@ const TaskListItem: React.FC<TaskListItemProps> = ({ task, isSelected, onSelect 
             }}
         />
         <TaskAltIcon
+            titleAccess={task.isCompleted ? 'Completed' : 'Not completed'}
             sx={{
                 color: task.isCompleted ? 'green' : 'darkgray',
                 marginLeft: 1,
                 fontSize: 18,
             }}
         />
-    </ListItem>
+    </ListItemButton>
 );
 
 export default TaskListItem;

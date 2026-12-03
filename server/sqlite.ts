@@ -1,42 +1,85 @@
 import Database from 'better-sqlite3';
 import path from 'path';
-import fs from 'fs';
-import { Task, Event, Donor, List } from './types';
+import { Task, Event, Donor, List } from './types.js';
 import { fileURLToPath } from 'url';
 import { v4 as uuidv4 } from 'uuid';
-import axios from 'axios';
 
 /**
- * Class representing a SQLite container for managing tasks and comments.
+ * Default database location: server/production.db, whether this module runs
+ * from source (server/sqlite.ts) or from the compiled build (server/dist/sqlite.js).
+ */
+function defaultDbPath(): string {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    const serverDir = path.basename(moduleDir) === 'dist' ? path.dirname(moduleDir) : moduleDir;
+    return path.join(serverDir, 'production.db');
+}
+
+/** better-sqlite3 cannot bind JS booleans: store them as 0/1, keep undefined/null as null. */
+function toSqlBool(value: unknown): number | null {
+    if (value === undefined || value === null) return null;
+    return value ? 1 : 0;
+}
+
+/** Positional parameters must not be undefined; bind missing values as NULL. */
+function orNull<T>(value: T | undefined): T | null {
+    return value === undefined ? null : value;
+}
+
+/** A tasks row as stored: taskName column and 0/1 flags. */
+type TaskRow = Omit<Task, 'name' | 'isCompleted' | 'isApprovedByApprover1' | 'isApprovedByApprover2' | 'isApprovedByApprover3'> & {
+    taskName: string;
+    isCompleted: number;
+    isApprovedByApprover1: number;
+    isApprovedByApprover2: number;
+    isApprovedByApprover3: number;
+};
+
+/** An events row as stored: hasGeneratedList is 0/1. */
+type EventRow = Omit<Event, 'hasGeneratedList'> & { hasGeneratedList: number };
+
+/** SQLite error code (e.g. SQLITE_CONSTRAINT_PRIMARYKEY), if any. */
+const sqliteCode = (error: unknown): string | undefined => (error as { code?: string })?.code;
+
+export interface ListCriteria {
+    /** Cities to match against donors.city. Defaults to the event's region. */
+    regions?: string[];
+    /** Cancer types to match against donors.cancer_type. No filter when omitted. */
+    cancerTypes?: string[];
+    /** Maximum number of contacts in the list. No limit when omitted. */
+    limit?: number;
+}
+
+export interface GeneratedList {
+    list: List;
+    eventId: string;
+    criteria: { regions: string[]; cancerTypes: string[]; limit: number | null };
+    count: number;
+    donors: Donor[];
+}
+
+/**
+ * Class representing a SQLite container for events, tasks, contacts and lists.
  */
 class SQLiteContainer {
     private db: Database.Database;
-    private dbFilename: string;
+    public readonly dbPath: string;
 
     /**
-     * Constructor for SQLiteContainer.
-     * @param database - The name of the database file.
+     * @param dbPath - Path of the database file, or ":memory:" for an isolated in-memory
+     *                 database (used by tests). Defaults to server/production.db.
      */
-    constructor(database: string) {
-        // Get the directory name of the current module
-        const __filename = fileURLToPath(import.meta.url);
-        const __dirname = path.dirname(__filename);
-        const dataPath = path.join(__dirname, '..');
-        this.dbFilename = path.join(dataPath, database + '.db');
-        console.log(`Database file path: ${this.dbFilename}`);
-
-        // Check if the database file exists
-        if (!fs.existsSync(this.dbFilename)) {
-            console.log('Database file does not exist. Creating a new one.');
-            fs.writeFileSync(this.dbFilename, '');
-        }
-
-        // Open the database
-        this.db = new Database(this.dbFilename);
-        console.log('Database opened successfully.');
-
-        // Initialize the database schema
+    constructor(dbPath: string = defaultDbPath()) {
+        this.dbPath = dbPath;
+        // better-sqlite3 creates the file if it does not exist
+        this.db = new Database(dbPath);
         this.initializeDatabase();
+    }
+
+    /** Closes the underlying database connection. */
+    public close(): void {
+        if (this.db.open) {
+            this.db.close();
+        }
     }
 
     /**
@@ -121,109 +164,98 @@ class SQLiteContainer {
                 FOREIGN KEY (event) REFERENCES events(id) ON DELETE CASCADE
             );
         `);
-        console.log('Tables created or already exists.');
+    }
+
+    /** Maps a raw tasks row (taskName, 0/1 flags) to the API's Task shape. */
+    private mapTaskRow(row: TaskRow): Task {
+        return {
+            id: row.id,
+            name: row.taskName,
+            event: row.event,
+            dueDate: row.dueDate,
+            description: row.description,
+            comment: row.comment,
+            approver1: row.approver1,
+            approver2: row.approver2,
+            approver3: row.approver3,
+            assigner: row.assigner,
+            assignee: row.assignee,
+            isCompleted: !!row.isCompleted,
+            isApprovedByApprover1: !!row.isApprovedByApprover1,
+            isApprovedByApprover2: !!row.isApprovedByApprover2,
+            isApprovedByApprover3: !!row.isApprovedByApprover3,
+        };
+    }
+
+    /** Returns true when an event with this id exists. */
+    public eventExists(eventId: string): boolean {
+        return !!this.db.prepare('SELECT 1 FROM events WHERE id = ?').get(eventId);
     }
 
     /**
-     * Adds a new task to the database.
-     * @param task - The task object containing task details.
+     * Adds a new task to the database. An id is generated when none is given.
      * @returns A tuple containing the status code and a message.
      */
-    public addTask(task: Task): [number, string] {
+    public addTask(task: Partial<Task>): [number, string] {
         const sqlQuery = `
             INSERT INTO tasks (id, taskName, event, dueDate, description, comment, approver1, approver2, approver3, assigner, assignee, isCompleted, isApprovedByApprover1, isApprovedByApprover2, isApprovedByApprover3)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `;
+        const id = task.id || uuidv4();
         try {
-            const stmt = this.db.prepare(sqlQuery);
-            stmt.run(
-                task.id, task.name, task.event, task.dueDate, task.description, task.comment,
-                task.approver1, task.approver2, task.approver3, task.assigner, 
-                task.assignee, task.isCompleted, task.isApprovedByApprover1, 
-                task.isApprovedByApprover2, task.isApprovedByApprover3
+            this.db.prepare(sqlQuery).run(
+                id, orNull(task.name), orNull(task.event), orNull(task.dueDate),
+                orNull(task.description), orNull(task.comment),
+                orNull(task.approver1), orNull(task.approver2), orNull(task.approver3),
+                orNull(task.assigner), orNull(task.assignee),
+                toSqlBool(task.isCompleted) ?? 0,
+                toSqlBool(task.isApprovedByApprover1) ?? 0,
+                toSqlBool(task.isApprovedByApprover2) ?? 0,
+                toSqlBool(task.isApprovedByApprover3) ?? 0
             );
-            console.log(`Task ${task.name} added successfully.`);
-            return [200, `Task ${task.name} added.`];
+            return [201, id];
         } catch (error) {
-            if ((error as any).code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
-                console.error('Error inserting task:', (error as Error).message);
-                return [409, `Task ${task.name} already exists.`];
-            }
-            if ((error as any).code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
-                console.error('Invalid event ID:', (error as Error).message);
-                return [400, `Invalid event ID provided for task ${task.name}.`];
+            if (sqliteCode(error) === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+                return [409, `Task ${id} already exists.`];
             }
             console.error('Error inserting task:', (error as Error).message);
             return [500, `An error occurred: ${(error as Error).message}`];
         }
     }
-    
 
     /**
      * Retrieves a task from the database.
-     * @param taskId - The id of the task to retrieve.
      * @returns A tuple containing the status code and the task object or an error message.
      */
-    getTask(id: string): [number, Task | string] {
+    public getTask(id: string): [number, Task | string] {
         try {
-            const stmt = this.db.prepare(`
-                SELECT *
-                FROM tasks
-                WHERE id = ?
-            `);
-            const task = stmt.get(id) as Task | undefined;;
-            if (!task) {
+            const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+            if (!row) {
                 return [404, 'Task not found'];
             }
-
-            const resultingTask: Task = {
-                id: task.id,
-                name: task.name,
-                event: task.event,
-                dueDate: task.dueDate,
-                description: task.description,
-                comment: task.comment,
-                approver1: task.approver1,
-                approver2: task.approver2,
-                approver3: task.approver3,
-                assigner: task.assigner,
-                assignee: task.assignee,
-                isCompleted: !!task.isCompleted,
-                isApprovedByApprover1: !!task.isApprovedByApprover1,
-                isApprovedByApprover2: !!task.isApprovedByApprover2,
-                isApprovedByApprover3: !!task.isApprovedByApprover3,
-            };
-
-            return [200, resultingTask];
+            return [200, this.mapTaskRow(row)];
         } catch (error) {
             console.error('Error getting task:', (error as Error).message);
             return [500, `An error occurred: ${(error as Error).message}`];
         }
     }
-    
 
     /**
      * Retrieves all tasks from the database.
      * @returns A tuple containing the status code and an array of tasks or an error message.
      */
-    getAllTasks(): [number, Task[] | string] {
+    public getAllTasks(): [number, Task[] | string] {
         try {
-            const stmt = this.db.prepare(`
-                SELECT *
-                FROM tasks
-            `);
-            const tasks = stmt.all() as Task[];
-            return [200, tasks];
+            const rows = this.db.prepare('SELECT * FROM tasks').all() as TaskRow[];
+            return [200, rows.map(row => this.mapTaskRow(row))];
         } catch (error) {
             console.error('Error getting all tasks:', (error as Error).message);
             return [500, `An error occurred: ${(error as Error).message}`];
         }
     }
-    
+
     /**
-     * Edits an existing task in the database.
-     * @param taskId - The id of the task to edit.
-     * @param newTask - The new task data to update.
+     * Edits an existing task. Fields left out of newTask keep their current value.
      * @returns A tuple containing the status code and a message.
      */
     public editTask(taskId: string, newTask: Partial<Task>): [number, string] {
@@ -246,24 +278,24 @@ class SQLiteContainer {
             WHERE id = ?
         `;
         try {
-            const stmt = this.db.prepare(sqlQuery);
-            const result = stmt.run(
-                newTask.name, newTask.event, newTask.dueDate, newTask.description, newTask.comment,
-                newTask.approver1, newTask.approver2, newTask.approver3, newTask.assigner, 
-                newTask.assignee, newTask.isCompleted, newTask.isApprovedByApprover1, 
-                newTask.isApprovedByApprover2, newTask.isApprovedByApprover3, taskId
+            const result = this.db.prepare(sqlQuery).run(
+                orNull(newTask.name), orNull(newTask.event), orNull(newTask.dueDate),
+                orNull(newTask.description), orNull(newTask.comment),
+                orNull(newTask.approver1), orNull(newTask.approver2), orNull(newTask.approver3),
+                orNull(newTask.assigner), orNull(newTask.assignee),
+                toSqlBool(newTask.isCompleted), toSqlBool(newTask.isApprovedByApprover1),
+                toSqlBool(newTask.isApprovedByApprover2), toSqlBool(newTask.isApprovedByApprover3),
+                taskId
             );
             if (result.changes === 0) {
                 return [404, `Task ${taskId} not found.`];
             }
-            console.log(`Task ${taskId} updated successfully.`);
             return [200, `Task ${taskId} updated.`];
         } catch (error) {
             console.error('Error updating task:', (error as Error).message);
             return [500, `An error occurred: ${(error as Error).message}`];
         }
     }
-
 
     /**
      * Deletes a task from the database.
@@ -330,14 +362,13 @@ class SQLiteContainer {
             const listId = null;
             const stmt = this.db.prepare(sqlQuery);
             stmt.run(
-                generatedId, event.title, event.date, event.owner,
-                event.typeOfCancer, event.description, event.region,
-                event.particularTopic, hasGeneratedList, listId
+                generatedId, orNull(event.title), orNull(event.date), orNull(event.owner),
+                orNull(event.typeOfCancer), orNull(event.description), orNull(event.region),
+                orNull(event.particularTopic), hasGeneratedList, listId
             );
-            console.log(`Event ${event.title} added successfully with ID ${generatedId}.`);
-            return [200, `Event ${event.title} added with ID ${generatedId}.`];
+            return [201, generatedId];
         } catch (error) {
-            if ((error as any).code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+            if (sqliteCode(error) === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
                 console.error('Error inserting event:', (error as Error).message);
                 return [409, `Event ${event.title} already exists.`];
             }
@@ -434,15 +465,17 @@ class SQLiteContainer {
         `;
         try {
             const stmt = this.db.prepare(sqlQuery);
+            // Fields left out of newEvent keep their value: undefined binds as NULL,
+            // so COALESCE falls back to the current column.
             const result = stmt.run(
-                newEvent.title, newEvent.date, newEvent.owner, newEvent.typeOfCancer,
-                newEvent.description, newEvent.region, newEvent.particularTopic,
-                newEvent.hasGeneratedList ? 1 : 0, newEvent.listId, eventId
+                orNull(newEvent.title), orNull(newEvent.date), orNull(newEvent.owner),
+                orNull(newEvent.typeOfCancer), orNull(newEvent.description),
+                orNull(newEvent.region), orNull(newEvent.particularTopic),
+                toSqlBool(newEvent.hasGeneratedList), orNull(newEvent.listId), eventId
             );
             if (result.changes === 0) {
                 return [404, `Event ${eventId} not found.`];
             }
-            console.log(`Event ${eventId} updated successfully.`);
             return [200, `Event ${eventId} updated.`];
         } catch (error) {
             console.error('Error updating event:', (error as Error).message);
@@ -531,13 +564,13 @@ class SQLiteContainer {
         `);
         
         stmt.run(
-            donor.donorId, donor.pmm, donor.smm, donor.vmm, donor.exclude, donor.deceased, donor.first_name, 
-            donor.nick_name, donor.last_name, donor.organization_name, donor.total_donations, donor.total_pledge, 
-            donor.largest_gift, donor.largest_gift_appeal, donor.first_gift_date, donor.last_gift_date, 
-            donor.last_gift_amount, donor.last_gift_request, donor.last_gift_appeal, donor.address_line1, 
-            donor.address_line2, donor.city, donor.contact_phone_type, donor.phone_restrictions, 
-            donor.email_restrictions, donor.communication_restrictions, donor.subscription_events_in_person, 
-            donor.subscription_events_magazine, donor.communication_preference, donor.cancer_type
+            donor.donorId, orNull(donor.pmm), orNull(donor.smm), orNull(donor.vmm), orNull(donor.exclude), orNull(donor.deceased), orNull(donor.first_name), 
+            orNull(donor.nick_name), orNull(donor.last_name), orNull(donor.organization_name), orNull(donor.total_donations), orNull(donor.total_pledge), 
+            orNull(donor.largest_gift), orNull(donor.largest_gift_appeal), orNull(donor.first_gift_date), orNull(donor.last_gift_date), 
+            orNull(donor.last_gift_amount), orNull(donor.last_gift_request), orNull(donor.last_gift_appeal), orNull(donor.address_line1), 
+            orNull(donor.address_line2), orNull(donor.city), orNull(donor.contact_phone_type), orNull(donor.phone_restrictions), 
+            orNull(donor.email_restrictions), orNull(donor.communication_restrictions), orNull(donor.subscription_events_in_person), 
+            orNull(donor.subscription_events_magazine), orNull(donor.communication_preference), orNull(donor.cancer_type)
         );
     }
 
@@ -557,94 +590,50 @@ class SQLiteContainer {
         stmt.run(listId, donorId);
     }
 
-    public handleDonorListData(donorData: any, listId: string): void {
-        // Insert list into the database
-        this.insertList(listId);
-    
-        // Process each donor in the JSON data and insert them into the database
-        // jsonData.forEach((donorData: any) => {
-        //     // Generate a unique donorId for each donor
-        const donorId = uuidv4();
-            // const donor: Donor = {
-            //     donorId: donorId,
-            //     pmm: donorData.pmm,
-            //     smm: donorData.smm,
-            //     vmm: donorData.vmm,
-            //     exclude: donorData.exclude,
-            //     deceased: donorData.deceased,
-            //     first_name: donorData.first_name,
-            //     nick_name: donorData.nick_name,
-            //     last_name: donorData.last_name,
-            //     organization_name: donorData.organization_name,
-            //     total_donations: donorData.total_donations,
-            //     total_pledge: donorData.total_pledge,
-            //     largest_gift: donorData.largest_gift,
-            //     largest_gift_appeal: donorData.largest_gift_appeal,
-            //     first_gift_date: donorData.first_gift_date,
-            //     last_gift_date: donorData.last_gift_date,
-            //     last_gift_amount: donorData.last_gift_amount,
-            //     last_gift_request: donorData.last_gift_request,
-            //     last_gift_appeal: donorData.last_gift_appeal,
-            //     address_line1: donorData.address_line1,
-            //     address_line2: donorData.address_line2,
-            //     city: donorData.city,
-            //     contact_phone_type: donorData.contact_phone_type,
-            //     phone_restrictions: donorData.phone_restrictions,
-            //     email_restrictions: donorData.email_restrictions,
-            //     communication_restrictions: donorData.communication_restrictions,
-            //     subscription_events_in_person: donorData.subscription_events_in_person,
-            //     subscription_events_magazine: donorData.subscription_events_magazine,
-            //     communication_preference: donorData.communication_preference,
-            //     cancer_type: donorData.cancer_type
-            // };
-        const donor: Donor = {
-            donorId: donorId,
-            pmm: donorData[0],
-            smm: donorData[1],
-            vmm: donorData[2],
-            exclude: donorData[3],
-            deceased: donorData[4],
-            first_name: donorData[5],
-            nick_name: donorData[6],
-            last_name: donorData[7],
-            organization_name: donorData[8],
-            total_donations: donorData[9],
-            total_pledge: donorData[10],
-            largest_gift: donorData[11],
-            largest_gift_appeal: donorData[12],
-            first_gift_date: donorData[13],
-            last_gift_date: donorData[14],
-            last_gift_amount: donorData[15],
-            last_gift_request: donorData[16],
-            last_gift_appeal: donorData[17],
-            address_line1: donorData[18],
-            address_line2: donorData[19],
-            city: donorData[20],
-            contact_phone_type: donorData[21],
-            phone_restrictions: donorData[22],
-            email_restrictions: donorData[23],
-            communication_restrictions: donorData[24],
-            subscription_events_in_person: donorData[25],
-            subscription_events_magazine: donorData[26],
-            communication_preference: donorData[27],
-            cancer_type: donorData[28]
-        };
-    
-            // Insert the donor into the donors table
-            this.insertDonor(donor);
-    
-            // Link the donor to the list
-            this.linkDonorToList(listId, donorId);
+    /** Column order used when an imported list has no headers. */
+    private static readonly DONOR_COLUMNS: (keyof Donor)[] = [
+        'pmm', 'smm', 'vmm', 'exclude', 'deceased', 'first_name', 'nick_name', 'last_name',
+        'organization_name', 'total_donations', 'total_pledge', 'largest_gift', 'largest_gift_appeal',
+        'first_gift_date', 'last_gift_date', 'last_gift_amount', 'last_gift_request', 'last_gift_appeal',
+        'address_line1', 'address_line2', 'city', 'contact_phone_type', 'phone_restrictions',
+        'email_restrictions', 'communication_restrictions', 'subscription_events_in_person',
+        'subscription_events_magazine', 'communication_preference', 'cancer_type',
+    ];
+
+    /**
+     * Imports a list of contacts: creates the list (if new), inserts every row as a donor
+     * and links it to the list, all in one transaction.
+     * @param headers - Column names for each row. Unknown names are ignored; when empty,
+     *                  rows are read in DONOR_COLUMNS order.
+     * @returns The number of donors imported.
+     */
+    public importDonorList(listId: string, headers: string[], rows: unknown[][]): number {
+        const columns = headers.length > 0 ? headers : SQLiteContainer.DONOR_COLUMNS as string[];
+        const known = new Set<string>(SQLiteContainer.DONOR_COLUMNS as string[]);
+        return this.db.transaction(() => {
+            this.insertList(listId);
+            for (const values of rows) {
+                const donor: Donor = { donorId: uuidv4() };
+                columns.forEach((column, index) => {
+                    if (known.has(column) && index < values.length) {
+                        (donor as unknown as Record<string, unknown>)[column] = values[index];
+                    }
+                });
+                this.insertDonor(donor);
+                this.linkDonorToList(listId, donor.donorId);
+            }
+            return rows.length;
+        })();
     }
-    
-    public getDonorsForEvent(eventId: string): any[] {
+
+    public getDonorsForEvent(eventId: string): Donor[] {
         const stmt = this.db.prepare(`
             SELECT donors.*
             FROM donors
             JOIN listDonor ON donors.donorId = listDonor.donorId
             WHERE listDonor.listId = (SELECT listId FROM events WHERE id = ?)
         `);
-        return stmt.all(eventId);  // Return all donors for the event's list
+        return stmt.all(eventId) as Donor[];  // Return all donors for the event's list
     }
     
     
@@ -693,16 +682,99 @@ class SQLiteContainer {
         }
     }
 
-    public generateList(eventId: string): [number, string] {
+    /**
+     * Builds a contact list for an event from the donors table and attaches it to the event.
+     *
+     * Filtering:
+     * - region: donors.city must match one of `criteria.regions`, or the event's region when
+     *   no regions are given (case-insensitive). No region filter when both are empty.
+     * - cancer type: donors.cancer_type must match one of `criteria.cancerTypes`, when given.
+     * - donors flagged exclude = 'yes' or deceased = 'yes' are always left out.
+     * - `criteria.limit` caps the list size, largest total_donations first.
+     *
+     * Runs in one transaction: creates the list, links the matched donors, sets the event's
+     * hasGeneratedList and listId, and removes the event's previously generated list.
+     * @returns [404, message] when the event does not exist, otherwise [201, GeneratedList].
+     */
+    public generateList(eventId: string, criteria: ListCriteria = {}): [number, GeneratedList | string] {
+        const row = this.db.prepare('SELECT * FROM events WHERE id = ?').get(eventId) as EventRow | undefined;
+        if (!row) {
+            return [404, `Event ${eventId} not found.`];
+        }
+
+        const clean = (values: unknown): string[] =>
+            Array.isArray(values)
+                ? values.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map(v => v.trim())
+                : [];
+        const bodyRegions = clean(criteria.regions);
+        const regions = bodyRegions.length > 0 ? bodyRegions : clean([row.region]);
+        const cancerTypes = clean(criteria.cancerTypes);
+        const limit = Number.isInteger(criteria.limit) && (criteria.limit as number) > 0
+            ? (criteria.limit as number)
+            : null;
+
+        const where = [
+            "LOWER(COALESCE(exclude, '')) <> 'yes'",
+            "LOWER(COALESCE(deceased, '')) <> 'yes'",
+        ];
+        const params: (string | number)[] = [];
+        if (regions.length > 0) {
+            where.push(`LOWER(TRIM(city)) IN (${regions.map(() => 'LOWER(?)').join(', ')})`);
+            params.push(...regions);
+        }
+        if (cancerTypes.length > 0) {
+            where.push(`LOWER(TRIM(cancer_type)) IN (${cancerTypes.map(() => 'LOWER(?)').join(', ')})`);
+            params.push(...cancerTypes);
+        }
+        let sql = `SELECT * FROM donors WHERE ${where.join(' AND ')}
+                   ORDER BY COALESCE(total_donations, 0) DESC, last_name, first_name`;
+        if (limit !== null) {
+            sql += ' LIMIT ?';
+            params.push(limit);
+        }
+
+        const listId = uuidv4();
+        const list: List = {
+            listId,
+            generateDate: new Date().toISOString(),
+            eventName: row.title,
+            description: [
+                regions.length > 0 ? `Regions: ${regions.join(', ')}` : 'Regions: all',
+                cancerTypes.length > 0 ? `Cancer types: ${cancerTypes.join(', ')}` : null,
+                limit !== null ? `Limit: ${limit}` : null,
+            ].filter(Boolean).join('; '),
+        };
+
         try {
-            this.editEvent(eventId, { hasGeneratedList: true });
-            return [200, `List generated for event ${eventId}.`];
+            const donors = this.db.transaction(() => {
+                const matched = this.db.prepare(sql).all(...params) as Donor[];
+                this.db.prepare('INSERT INTO lists (listId, generateDate, eventName, description) VALUES (?, ?, ?, ?)')
+                    .run(list.listId, list.generateDate, list.eventName, list.description);
+                const link = this.db.prepare('INSERT INTO listDonor (listId, donorId) VALUES (?, ?)');
+                for (const donor of matched) {
+                    link.run(listId, donor.donorId);
+                }
+                this.db.prepare('UPDATE events SET hasGeneratedList = 1, listId = ? WHERE id = ?').run(listId, eventId);
+                // Drop the previous list only after the event points at the new one:
+                // events.listId cascades on delete, so deleting it first would delete the event.
+                if (row.listId) {
+                    this.db.prepare('DELETE FROM lists WHERE listId = ?').run(row.listId);
+                }
+                return matched;
+            })();
+
+            return [201, {
+                list,
+                eventId,
+                criteria: { regions, cancerTypes, limit },
+                count: donors.length,
+                donors,
+            }];
         } catch (error) {
             console.error('Error generating list:', (error as Error).message);
             return [500, `An error occurred: ${(error as Error).message}`];
         }
     }
-
 
 }
 

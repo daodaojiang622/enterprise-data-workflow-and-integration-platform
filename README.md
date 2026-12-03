@@ -7,8 +7,8 @@ The platform lets a team plan events, build recipient lists from a contact datas
 ## Features
 
 - **Events**: create, edit and delete events with owner, date, region, category and topic.
-- **List Generator**: attach a contact list to an event and review the selected records in a table.
-- **Tasks**: assign tasks to an event with due dates, an assigner/assignee, up to three approvers, comments and completion status.
+- **List Generator**: build an event's invite list from the contact database (filtered by region and cancer type, leaving out excluded and deceased contacts), review it in a table and export it as CSV.
+- **Tasks**: assign tasks to an event with due dates, an assignee, up to three approvers and comments, and mark them completed.
 - **Home dashboard**: overview of events and tasks with quick navigation.
 - **Profile**: a basic user profile screen.
 
@@ -16,30 +16,35 @@ The platform lets a team plan events, build recipient lists from a contact datas
 
 | Layer    | Technology |
 |----------|------------|
-| Frontend | React 18, TypeScript, Vite 5, MUI v6 (+ date pickers), Emotion, React Router v6, Zustand, Axios, Day.js |
+| Frontend | React 18, TypeScript, Vite 5, MUI v6 (+ date pickers), Emotion, Zustand, Axios, Day.js |
 | Backend  | Node.js, Express 4, better-sqlite3, uuid |
 | Database | SQLite (`server/production.db`) |
-| Tooling  | ESLint 9, typescript-eslint, Jest + ts-jest (configured, see [Testing](#testing)) |
+| Testing  | Vitest 3, React Testing Library, user-event, jsdom, Supertest, V8 coverage |
+| Tooling  | ESLint 9, typescript-eslint |
 
 ## Project Structure
 
 ```
 .
 ├── index.html            # Vite entry HTML
-├── vite.config.ts        # Vite config (React plugin)
+├── vite.config.ts        # Vite + Vitest config
+├── .env.example          # VITE_API_URL
 ├── src/
 │   ├── main.tsx          # React entry point
 │   ├── App.tsx           # Root component, renders ControlPanel
-│   ├── http.ts           # Axios instance; prefixes requests with http://localhost:3500
-│   ├── store.ts          # Zustand store for events
-│   ├── Screens/          # Tab screens: Home, Event, ListGenerator, Task, Profile, ...
-│   ├── Components/       # Forms and list items (EventForm, TaskForm, ...)
+│   ├── http.ts           # Axios instance; base URL from VITE_API_URL
+│   ├── store.ts          # Zustand store: events, tasks and list generation (all API calls)
+│   ├── Screens/          # Tab screens: Home, Event, ListGenerator, Task, Profile, UserLogin
+│   ├── Components/       # EventForm, TaskForm (with validation), list items
 │   ├── Types/            # Shared front-end types
-│   └── Utils/Style.tsx   # Shared styles
+│   ├── Utils/            # Styles, option lists, error messages
+│   ├── test/             # Test setup, mocked http, fixtures and UI helpers
+│   └── **/*.test.ts(x)   # Tests, next to the code they cover
 ├── server/
-│   ├── server.ts         # Express app and REST routes (port 3500)
-│   ├── sqlite.ts         # SQLiteContainer: schema creation and data access
+│   ├── server.ts         # createApp() factory with the REST routes; listens on 3500 when run directly
+│   ├── sqlite.ts         # SQLiteContainer: schema, data access and list generation
 │   ├── types.ts          # Task / Event / Donor / List types
+│   ├── tests/            # Supertest integration tests (in-memory SQLite)
 │   ├── dist/             # Compiled JS that `npm start` runs
 │   ├── production.db     # SQLite database file
 │   └── SERVER.md         # Server notes and sample payloads
@@ -53,16 +58,18 @@ The platform lets a team plan events, build recipient lists from a contact datas
 - Node.js 20+
 - npm
 
+The root `package.json` pins Node 20 through the `node` package, so npm scripts in both the root and `server/` run on that version. The native `better-sqlite3` module is built for it, so use `npm start` / `npm test` rather than calling `node` directly.
+
 ### 1. Start the backend
 
 ```bash
 cd server
 npm install
-npx tsc          # compile server/*.ts into server/dist
-npm start        # runs node dist/server.js on http://localhost:3500
+npm run build    # compile server/*.ts into server/dist
+npm start        # runs node dist/server.js on http://localhost:3500 (set PORT to change)
 ```
 
-> **Note:** the server runs as native ESM, so the compiled `dist/server.js` must import `./sqlite.js` (with the `.js` extension). The source `server.ts` imports `./sqlite`, so after recompiling you need to fix that import line in `dist/server.js` (see [server/SERVER.md](server/SERVER.md)).
+The server uses `server/production.db`, which is created if it does not exist.
 
 ### 2. Start the frontend
 
@@ -73,16 +80,30 @@ npm install
 npm run dev      # Vite dev server, default http://localhost:5173
 ```
 
-The frontend expects the API at `http://localhost:3500` (hard-coded in [src/http.ts](src/http.ts)).
+The frontend calls the API at `VITE_API_URL`, defaulting to `http://localhost:3500`. To point it elsewhere, copy [.env.example](.env.example) to `.env` and edit it.
 
-### Available scripts (root)
+### Available scripts
 
-| Script            | Description |
-|-------------------|-------------|
-| `npm run dev`     | Start the Vite dev server |
-| `npm run build`   | Type-check (`tsc -b`) and build for production |
-| `npm run preview` | Preview the production build |
-| `npm run lint`    | Run ESLint |
+Root (frontend):
+
+| Script                  | Description |
+|-------------------------|-------------|
+| `npm run dev`           | Start the Vite dev server |
+| `npm run build`         | Type-check (`tsc -b`) and build for production |
+| `npm run preview`       | Preview the production build |
+| `npm run lint`          | Run ESLint (frontend and server) |
+| `npm test`              | Run the frontend tests once |
+| `npm run test:watch`    | Run the frontend tests in watch mode |
+| `npm run test:coverage` | Run the frontend tests with a coverage report |
+
+`server/`:
+
+| Script                  | Description |
+|-------------------------|-------------|
+| `npm run build`         | Compile TypeScript into `dist/` |
+| `npm start`             | Start the API server |
+| `npm test`              | Run the API integration tests |
+| `npm run test:coverage` | Run the API tests with a coverage report |
 
 ## API Reference
 
@@ -96,9 +117,9 @@ Base URL: `http://localhost:3500`
 | GET    | `/events/names-ids` | Event ids and titles (for dropdowns) |
 | GET    | `/events/titles-status` | Event titles with list-generation status |
 | GET    | `/events/:id` | Get one event |
-| GET    | `/events/:eventId/list` | Get the list attached to an event |
-| POST   | `/events` | Create an event |
-| PUT    | `/events/:id` | Update an event |
+| GET    | `/events/:eventId/list` | Get the contacts in an event's generated list (404 for an unknown event) |
+| POST   | `/events` | Create an event; returns `{ id }` (400 without a title) |
+| PUT    | `/events/:id` | Update the fields sent; `hasGeneratedList` and `listId` can't be changed here |
 | DELETE | `/events/:id` | Delete an event |
 
 ### Tasks
@@ -108,8 +129,8 @@ Base URL: `http://localhost:3500`
 | GET    | `/tasks` | List all tasks |
 | GET    | `/tasks/names-status` | Task names with completion status |
 | GET    | `/tasks/:id` | Get one task |
-| POST   | `/tasks` | Create a task |
-| PUT    | `/tasks/:id` | Update a task |
+| POST   | `/tasks` | Create a task; returns `{ id }`. `name` and `event` (an existing event id) are required |
+| PUT    | `/tasks/:id` | Update the fields sent, e.g. `{ "isCompleted": true }` |
 | DELETE | `/tasks/:id` | Delete a task |
 
 ### Lists
@@ -117,11 +138,24 @@ Base URL: `http://localhost:3500`
 | Method | Path | Description |
 |--------|------|-------------|
 | GET    | `/lists` | List all contact lists |
-| GET    | `/lists/:id` | Get one list with its records |
-| POST   | `/lists` | Import a list: `{ listId, donorData: { headers: [...], data: [[...], ...] } }` |
-| POST   | `/lists/generate/:eventId` | Mark an event as having a generated list |
+| GET    | `/lists/:id` | Get one list's details |
+| POST   | `/lists` | Import contacts: `{ listId, donorData: { headers: [...], data: [[...], ...] } }`. Columns are matched by header name |
+| POST   | `/lists/generate/:eventId` | Generate an event's invite list (see below) |
 
 A full sample payload for `POST /lists` is in [server/SERVER.md](server/SERVER.md).
+
+#### List generation
+
+`POST /lists/generate/:eventId` selects contacts from the `donors` table:
+
+- **Region**: `donors.city` must match one of `regions` from the request body, or the event's region when the body has none (case-insensitive). With neither, every region matches.
+- **Cancer type** (optional): `donors.cancer_type` must match one of `cancerTypes`.
+- **Limit** (optional): at most `limit` contacts, largest `total_donations` first.
+- Contacts marked `exclude = yes` or `deceased = yes` are always left out.
+
+The body is optional, e.g. `{ "regions": ["Vancouver"], "cancerTypes": ["Lung Cancer"], "limit": 100 }`. Invalid values are ignored.
+
+In one transaction, it creates a `lists` row, links the matched contacts in `listDonor`, sets the event's `hasGeneratedList` and `listId`, and removes the event's previous generated list. It responds `201` with `{ list, eventId, criteria, count, donors }`, or `404` for an unknown event.
 
 ## Data Model
 
@@ -133,21 +167,35 @@ SQLite tables created on startup by `SQLiteContainer`:
 - **donors**: contact records (relationship managers, giving history, address, communication preferences, ...)
 - **listDonor**: many-to-many join between `lists` and `donors` (cascade delete)
 
+Foreign keys are enforced: deleting an event also deletes its tasks.
+
 Some column names (`typeOfCancer`, `donors`) still come from the original healthcare domain.
 
 ## Testing
 
-Jest and ts-jest are installed and [jest.config.cjs](jest.config.cjs) exists, but the test setup is not finished yet:
+Both test suites use [Vitest](https://vitest.dev/).
 
-- There is no `test` script in `package.json`.
-- The config references `identity-obj-proxy`, which is not installed.
-- `testEnvironment` is `node`, so it cannot render React components.
-- There are no test files in the repository yet.
+### Frontend (`src/`)
+
+Uses React Testing Library and user-event in jsdom. Tests drive the screens the way a user would (typing, picking options, clicking buttons) and check what appears on screen. Axios is mocked globally in [src/test/setup.ts](src/test/setup.ts), so no test talks to a real server. Each test describes its fake backend with `fakeApi()` from [src/test/fixtures.ts](src/test/fixtures.ts).
+
+They cover the store, event create/edit/delete with form validation and API errors, the task lifecycle including completion toggling, list generation with filters, empty and error states and CSV export, and navigation between tabs. `npm run test:coverage` fails below 85% line coverage.
+
+### Backend (`server/`)
+
+Uses Supertest against `createApp(new SQLiteContainer(':memory:'))`. Each test gets a fresh in-memory database, so tests never touch `production.db`. They cover every route, including 400/404 cases, list generation filtering, `listDonor` linkage and transaction rollback.
+
+```bash
+npm test                       # frontend
+npm run test:coverage
+cd server && npm test          # backend
+cd server && npm run test:coverage
+```
+
+Coverage reports are written to `coverage/` and `server/coverage/` (both git-ignored).
 
 ## Known Limitations / Roadmap
 
-- `POST /lists/generate/:eventId` only sets the event's `hasGeneratedList` flag. It does not yet filter contacts by event criteria.
-- The API base URL is hard-coded. It should move to a Vite env variable (`VITE_API_URL`).
-- There is no authentication. `UserLogin` and `Profile` are UI-only.
-- The server build requires manually fixing the `.js` import extension.
-- Planned: set up a test suite (likely Vitest + React Testing Library for the frontend, supertest for the API).
+- There is no authentication. `UserLogin` and `Profile` keep a username in session storage only.
+- Contacts can only be imported through `POST /lists`; there is no import screen yet.
+- Task approvals (`isApprovedByApprover1-3`) are stored and shown, but there is no UI for approving yet.
